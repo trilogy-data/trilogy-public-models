@@ -14,9 +14,8 @@ grant) are not managed here, and nothing here reads or changes them.
 
 ## Why the usage logs exist
 
-Downloads from this bucket are billed as internet egress, and in November 2026 they
-were about $125 for ~1.15 TiB out of a 19 GB bucket. The billing export does not name
-buckets or objects; these logs do.
+Downloads from this bucket are billed as internet egress, and the billing export does
+not name buckets or objects; these logs do.
 
 ```bash
 gcloud storage ls gs://trilogy_public_models_usage_logs/
