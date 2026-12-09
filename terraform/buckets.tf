@@ -72,3 +72,13 @@ resource "google_storage_bucket_iam_member" "usage_log_writer" {
   role   = "roles/storage.objectCreator"
   member = "group:cloud-storage-analytics@google.com"
 }
+
+# The platform-reporting tenant (trilogy-cloud's prod reporting org) reads the
+# logs through a BigQuery external table for its daily usage report.
+resource "google_storage_bucket_iam_member" "usage_log_reader" {
+  for_each = toset(var.usage_log_readers)
+
+  bucket = google_storage_bucket.public_models_usage_logs.name
+  role   = "roles/storage.objectViewer"
+  member = each.value
+}

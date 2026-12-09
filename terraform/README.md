@@ -8,6 +8,7 @@ and its usage logs.
 | `google_storage_bucket.public_models` | The public bucket's own settings: location, CORS, soft delete, usage logging |
 | `google_storage_bucket.public_models_usage_logs` | Hourly usage-log CSVs (object, bytes, client IP), deleted after 30 days |
 | `google_storage_bucket_iam_member.usage_log_writer` | Lets Cloud Storage write those logs |
+| `google_storage_bucket_iam_member.usage_log_reader` | Lets `var.usage_log_readers` read them: trilogy-cloud's platform-reporting tenant, for its daily usage report |
 
 The public bucket's IAM bindings (public read, CI writers, the platform's publish
 grant) are not managed here, and nothing here reads or changes them.
