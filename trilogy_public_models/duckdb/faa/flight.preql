@@ -8,8 +8,8 @@ import flight_common;
 
 
 const FLIGHT_URLS <- [
-    'https://storage.googleapis.com/trilogy_public_models/duckdb/faa/flights/flights_v2_2024.parquet',
-    'https://storage.googleapis.com/trilogy_public_models/duckdb/faa/flights/flights_v2_2025.parquet',
+    'https://storage.googleapis.com/trilogy_public_models/duckdb/faa/flights/flights_v3_2024.parquet',
+    'https://storage.googleapis.com/trilogy_public_models/duckdb/faa/flights/flights_v3_2025.parquet',
 ];
 
 root datasource flight (

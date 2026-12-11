@@ -54,7 +54,7 @@ INGEST_DIR = Path(__file__).parent
 RAW_DIR = INGEST_DIR / "_raw_dim"
 OUT_DIR = INGEST_DIR / "dimensions"
 ZIP_NAME = "ReleasableAircraft.zip"
-FLIGHTS_GLOB = INGEST_DIR / "flights" / "flights_v2_*.parquet"
+FLIGHTS_GLOB = INGEST_DIR / "flights" / "flights_v3_*.parquet"
 
 # status_code value used to mark rows backfilled from the flight fact â€”
 # tail_num was observed in BTS but not present in MASTER or DEREG. Lets
@@ -542,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
         "--no-backfill-from-flights",
         action="store_true",
         help=(
-            "skip backfilling tail_nums seen in local flights/flights_v2_*.parquet "
+            "skip backfilling tail_nums seen in local flights/flights_v3_*.parquet "
             f"but absent from the FAA registry (status_code='{INFERRED_STATUS_CODE}')"
         ),
     )

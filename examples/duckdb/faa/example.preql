@@ -1,8 +1,5 @@
 import flight;
 
-# derive reusable concepts
-auto flight_date <- dep_time::date;
-
 # a rollup: once `trilogy refresh` builds it, queries for `count` at this grain
 # or coarser (e.g. by aircraft.model.name alone) read it instead of raw flights
 datasource daily_airplane_usage (
