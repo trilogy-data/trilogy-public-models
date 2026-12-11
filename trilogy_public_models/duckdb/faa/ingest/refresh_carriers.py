@@ -15,7 +15,7 @@ is rendered client-side. Since the dataset is tiny (a few dozen unique
 codes across the entire 1987-present BTS history), we instead:
 
   1. Read every distinct ``carrier`` code from
-     ``ingest/flights/flights_v2_*.parquet``.
+     ``ingest/flights/flights_v3_*.parquet``.
   2. Resolve names from the in-script ``CARRIER_NAMES`` map.
   3. Fall back to a code-only row (name=code, nickname=code) and warn
      so unknown codes show up in the output rather than disappearing.
@@ -39,7 +39,7 @@ import pyarrow.parquet as pq
 
 INGEST_DIR = Path(__file__).parent
 OUT_DIR = INGEST_DIR / "dimensions"
-FLIGHTS_GLOB = INGEST_DIR / "flights" / "flights_v2_*.parquet"
+FLIGHTS_GLOB = INGEST_DIR / "flights" / "flights_v3_*.parquet"
 CARRIERS_PARQUET = OUT_DIR / "carriers_v2.parquet"
 
 # Sentinel carrier row appended to the dim so flight facts can coalesce null
@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         "--flights-glob",
         type=Path,
         default=FLIGHTS_GLOB,
-        help="glob for local flight parquets (default: ingest/flights/flights_v2_*.parquet)",
+        help="glob for local flight parquets (default: ingest/flights/flights_v3_*.parquet)",
     )
     parser.add_argument(
         "--manual",

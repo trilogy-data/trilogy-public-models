@@ -29,4 +29,4 @@ root datasource flight_local_probe (
     id2:flight.id,
 )
 grain (flight.id)
-file `./ingest/flights/flights_v2_*.parquet`;
+file `./ingest/flights/flights_v3_*.parquet`;

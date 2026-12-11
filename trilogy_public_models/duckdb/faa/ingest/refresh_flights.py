@@ -8,7 +8,7 @@
 # ]
 # ///
 """Download BTS Reporting Carrier On-Time Performance data and produce one
-parquet per calendar year under faa/ingest/flights/flights_{YEAR}.parquet,
+parquet per calendar year under faa/ingest/flights/flights_v3_{YEAR}.parquet,
 conforming to the schema expected by faa/flight.preql.
 
 Source: https://transtats.bts.gov/DatabaseInfo.asp?QO_VQ=EFD
@@ -21,8 +21,9 @@ override with --start/--end (YYYY-MM). Output is written incrementally one
 month per row-group, one file per year, so the full historical pull does
 not need to fit in memory and consumers can fan out parallel fetches.
 
-id2 is assigned monotonically across the whole range in chronological
-order, so each yearly file holds a disjoint contiguous id2 range.
+id2 is assigned monotonically across the whole range, month by month (in
+SORT_KEYS order within a month), so each yearly file holds a disjoint
+contiguous id2 range.
 
 Output parquet schema (matches faa/flight.preql):
   id2, carrier, origin, destination, flight_num, flight_time, tail_num,
@@ -67,31 +68,26 @@ FILENAME = (
 INGEST_DIR = Path(__file__).parent
 RAW_DIR = INGEST_DIR / "_raw"
 OUT_DIR = INGEST_DIR / "flights"
-YEAR_FILENAME = "flights_v2_{year}.parquet"
+YEAR_FILENAME = "flights_v3_{year}.parquet"
 WATERMARK_PATH = INGEST_DIR / "watermark.parquet"
 
-# Parquet layout tuned for DuckDB-WASM. Three cheap wins, measured on
-# flights_2024 (101.3 MB baseline):
-#  - DELTA_BINARY_PACKED on id2: ids are assigned monotonically as rows
-#    arrive, so deltas are tiny. Cuts id2 from ~10 MB/file to <2 MB.
-#  - Timestamp[s] on dep_time/arr_time: BTS records minute precision, so
-#    the 6 zero microseconds we currently store are pure waste (small win,
-#    ~0.7 MB).
-#  - Bloom filters on tail_num + flight_num: turns point lookups (e.g.
-#    "show me N12345's history") into row-group skips. Cost is negligible
-#    once NDV is a sane fraction of the column cardinality.
-# Net: ~95 MB/file, zstd level 9.
-# Row-group size: WASM does separate HTTP range requests per column per
-# row group it touches, so RG count drives per-query latency. Within-file
-# pushdown only helps for date predicates that don't already match the
-# year-sharded file boundary, and most analytical queries hit those big
-# scans regardless — so optimise for HTTP roundtrips, not granularity.
-# 2M rows ≈ 3-4 RGs per file (vs ~18 at 400k), measured ~4 % bigger but
-# halves request count for the typical full-year scan.
-# We deliberately do NOT sort within the file — the natural BTS row order
-# leaves id2 monotonic (so DELTA stays optimal) and ZSTD already exploits
-# the column patterns it produces; explicit sorts on (flight_date,
-# carrier, origin, destination) measured ~17 % bigger.
+# Parquet layout tuned for remote reads (DuckDB over HTTP, and DuckDB-WASM).
+# Every byte a query touches is bucket egress, so the layout optimises the
+# column chunks common queries read, measured on flights_2024 (7.1M rows):
+#  - One row-group per month, so date predicates skip whole row-groups.
+#  - Rows sorted within the month by SORT_KEYS. Clustering by tail number
+#    turns tail_num into long dictionary runs (11.7 MB -> 0.3 MB) and carrier
+#    into a handful of runs (3.1 MB -> ~0); the file shrinks 120 -> 94 MB.
+#    tail_num is the join key behind every aircraft question, so it is the
+#    column most queries read. (A sort by origin/destination first measured
+#    bigger: it scatters tail_num again.)
+#  - id2 is assigned after the sort, so it stays monotonic within the file
+#    and DELTA_BINARY_PACKED keeps it near zero bytes.
+#  - Timestamp[s] on dep_time/arr_time: BTS records minute precision.
+#    Dictionary beats DELTA_BINARY_PACKED for them in this order.
+#  - Data page v2 (and the format's 2.6 types), with page indexes.
+SORT_KEYS = ["carrier", "tail_num", "dep_time"]
+DATA_PAGE_VERSION = "2.0"
 ROW_GROUP_SIZE = 2_000_000
 BLOOM_COLUMNS = ("tail_num", "flight_num")
 DICT_COLUMNS = (
@@ -411,9 +407,9 @@ def prepare_for_write(frame: pl.DataFrame) -> pa.Table:
     """Cast dep_time/arr_time to seconds precision, return an arrow table.
 
     BTS records minute precision, so the microseconds we currently store
-    are always zero — Timestamp[s] is lossless. Row order is left as
-    polars produced it; that order keeps id2 monotonic, which is what
-    makes DELTA_BINARY_PACKED collapse it to near-zero.
+    are always zero — Timestamp[s] is lossless. The caller sorts by
+    SORT_KEYS before assigning id2, so id2 stays monotonic and
+    DELTA_BINARY_PACKED collapses it to near-zero.
     """
     table = frame.to_arrow()
     new_fields = []
@@ -436,6 +432,7 @@ def make_writer(path: Path, schema: pa.Schema) -> pq.ParquetWriter:
         write_statistics=True,
         write_page_index=True,
         bloom_filter_options={"columns": {c: True for c in BLOOM_COLUMNS}},
+        data_page_version=DATA_PAGE_VERSION,
     )
 
 
@@ -545,6 +542,7 @@ def main(argv: list[str] | None = None) -> int:
                         f"  deduped {before - frame.height:,} duplicate row(s) "
                         f"for {key.year}-{key.month:02d}"
                     )
+                frame = frame.sort(SORT_KEYS, nulls_last=True)
                 ids = pl.Series(
                     "id2", range(next_id, next_id + frame.height), dtype=pl.Int64
                 )

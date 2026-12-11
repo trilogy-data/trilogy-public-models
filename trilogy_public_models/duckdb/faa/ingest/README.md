@@ -2,7 +2,7 @@
 
 `refresh_flights.py` downloads the BTS Reporting Carrier On-Time Performance
 dataset and produces one parquet per calendar year under
-`flights/flights_{YEAR}.parquet`, shaped to match `faa/flight.preql`.
+`flights/flights_v3_{YEAR}.parquet`, shaped to match `faa/flight.preql`.
 
 Source: <https://transtats.bts.gov/DatabaseInfo.asp?QO_VQ=EFD>
 
@@ -26,12 +26,26 @@ uv run trilogy_public_models/duckdb/faa/ingest/refresh_flights.py --full-history
 ```
 
 A full pull is ~460 monthly zips (~20 GB of compressed CSV downloads) and
-produces ~40 yearly parquet files totalling ~4 GB (each year ~100 MB). The
+produces ~40 yearly parquet files totalling ~3 GB (recent years ~94 MB). The
 writer streams one row-group per month into that year's file, so the run
 does not need to hold the whole dataset in memory; monthly zips are cached
-under `_raw/` so re-runs are incremental. `id2` is assigned chronologically
+under `_raw/` so re-runs are incremental. `id2` is assigned month by month
 across the whole range, so each yearly file owns a disjoint contiguous
 range.
+
+### Layout
+
+The files are read in place over HTTP, so every column chunk a query
+touches is bucket egress. Within each month's row-group, rows are sorted by
+carrier, tail number, then departure time (`SORT_KEYS` in
+`refresh_flights.py`), and `id2` is assigned in that order. That turns
+`tail_num` (the aircraft join key) into long dictionary runs, 11.7 MB to
+0.3 MB a year, and leaves `id2` monotonic for delta encoding. Pages are
+parquet data page v2. Month row-groups let date predicates skip the rest
+of the year.
+
+`recompress_flights.py` rewrites already-published `flights_v2_*` files
+into this layout without re-reading BTS.
 
 ### Source fallback
 
@@ -66,6 +80,6 @@ uv run trilogy_public_models/duckdb/faa/ingest/publish_flights.py
 Uploads run concurrently (default 4 workers) and skip objects that already
 exist at the same byte size. Pass `--force` to re-upload regardless.
 
-The `flight` datasource in `faa/flight.preql` reads from
-`gs://trilogy_public_models/duckdb/faa/flights/*.parquet` directly, so the
-model picks up new years automatically after publish.
+`faa/flight.preql` (the last two years) and `faa/flight_all.preql` (every
+year) list the yearly files explicitly; add a year's URL there when it is
+first published.

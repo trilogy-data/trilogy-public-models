@@ -2,17 +2,23 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
+#   "httpx",
+#   "polars>=1.0",
 #   "pyarrow",
 # ]
 # ///
-"""One-shot: rewrite existing flights/flights_{year}.parquet files into
-flights/flights_v2_{year}.parquet using the WASM-tuned layout shared with
-refresh_flights.py — sort, Timestamp[s], 120k row groups, DELTA_BINARY_PACKED
-for id2, bloom filters on tail_num/flight_num.
+"""One-shot: rewrite published flights/flights_v2_{year}.parquet files into
+flights/flights_v3_{year}.parquet with the layout refresh_flights.py now
+writes: one row-group per month, rows sorted within the month by SORT_KEYS,
+id2 reassigned in that order, data page v2.
+
+id2 keeps the file's own contiguous range (min..min+rows-1), so yearly files
+stay disjoint and every id2 still names exactly one flight; which flight a
+given id2 names changes. Counts and the aggregates are unaffected.
 
 Lets us republish the optimised set without re-reading the BTS monthly
-zips. After this runs, the v2 files sit alongside the v1 files; publish
-with publish_flights.py and then update flight.preql to point at v2.
+zips. After this runs, the v3 files sit alongside the v2 files; publish with
+publish_flights.py, then point flight.preql / flight_all.preql at v3.
 
 Usage:
   uv run trilogy_public_models/duckdb/faa/ingest/recompress_flights.py
@@ -28,40 +34,42 @@ import time
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from refresh_flights import (
-    BLOOM_COLUMNS,
-    COLUMN_ENCODING,
-    DICT_COLUMNS,
-    ROW_GROUP_SIZE,
-)
+from refresh_flights import ROW_GROUP_SIZE, SORT_KEYS, YEAR_FILENAME, make_writer
 
 DEFAULT_SOURCE = Path(__file__).parent / "flights"
-SOURCE_PATTERN = re.compile(r"^flights_(\d{4})\.parquet$")
-OUT_FILENAME = "flights_v2_{year}.parquet"
+SOURCE_PATTERN = re.compile(r"^flights_v2_(\d{4})\.parquet$")
+
+
+def relayout(table: pa.Table) -> list[pa.Table]:
+    """Month row-groups in SORT_KEYS order, with id2 renumbered across them."""
+    first_id = pc.min(table["id2"]).as_py()
+    last_id = pc.max(table["id2"]).as_py()
+    if last_id - first_id + 1 != table.num_rows:
+        raise ValueError(
+            f"id2 range {first_id}..{last_id} is not contiguous over {table.num_rows} rows"
+        )
+    months = pc.month(table["flight_date"])
+    sort_keys = [(k, "ascending") for k in SORT_KEYS]
+    groups = []
+    next_id = first_id
+    for month in sorted(pc.unique(months).to_pylist()):
+        chunk = table.filter(pc.equal(months, month))
+        # nulls sort last by default, matching refresh_flights' polars sort
+        chunk = chunk.take(pc.sort_indices(chunk, sort_keys=sort_keys))
+        ids = pa.array(range(next_id, next_id + chunk.num_rows), pa.int64())
+        chunk = chunk.set_column(chunk.schema.get_field_index("id2"), "id2", ids)
+        next_id += chunk.num_rows
+        groups.append(chunk)
+    return groups
 
 
 def recompress(src: Path, dst: Path) -> tuple[int, int, int]:
     table = pq.read_table(src)
-    # Recast dep_time/arr_time to seconds precision (BTS records minute resolution).
-    new_fields = [
-        pa.field(f.name, pa.timestamp("s")) if f.name in ("dep_time", "arr_time") else f
-        for f in table.schema
-    ]
-    table = table.cast(pa.schema(new_fields), safe=False)
-
-    pq.write_table(
-        table,
-        dst,
-        compression="zstd",
-        compression_level=9,
-        use_dictionary=list(DICT_COLUMNS),
-        column_encoding=dict(COLUMN_ENCODING),
-        write_statistics=True,
-        write_page_index=True,
-        bloom_filter_options={"columns": {c: True for c in BLOOM_COLUMNS}},
-        row_group_size=ROW_GROUP_SIZE,
-    )
+    with make_writer(dst, table.schema) as writer:
+        for group in relayout(table):
+            writer.write_table(group, row_group_size=ROW_GROUP_SIZE)
     return table.num_rows, src.stat().st_size, dst.stat().st_size
 
 
@@ -72,12 +80,12 @@ def main(argv: list[str] | None = None) -> int:
         "--year",
         type=int,
         default=None,
-        help="recompress only this year (default: all flights_YYYY.parquet)",
+        help="recompress only this year (default: all flights_v2_YYYY.parquet)",
     )
     parser.add_argument(
         "--force",
         action="store_true",
-        help="overwrite existing v2 files (default skips when present)",
+        help="overwrite existing v3 files (default skips when present)",
     )
     args = parser.parse_args(argv)
 
@@ -86,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     candidates: list[tuple[int, Path]] = []
-    for p in sorted(args.source.glob("flights_*.parquet")):
+    for p in sorted(args.source.glob("flights_v2_*.parquet")):
         m = SOURCE_PATTERN.match(p.name)
         if not m:
             continue
@@ -102,11 +110,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"recompressing {len(candidates)} file(s)")
     total_in = total_out = total_rows = 0
     for year, src in candidates:
-        dst = args.source / OUT_FILENAME.format(year=year)
+        dst = args.source / YEAR_FILENAME.format(year=year)
         if dst.exists() and not args.force:
             print(f"  skip {dst.name} (exists; pass --force to overwrite)")
-            total_in += src.stat().st_size
-            total_out += dst.stat().st_size
             continue
         t0 = time.monotonic()
         rows, in_bytes, out_bytes = recompress(src, dst)
