@@ -3,7 +3,7 @@ import airport as origin;
 import airport as destination;
 import carrier as carrier;
 
-key id int; # Unique identifier for the flight
+key id int; # Unique identifier for the flight: yyyymm * 1,000,000 + its position within that month (eg 202501000042 is a January 2025 flight)
 property id.flight_num string; # carrier-assigned flight number as a string (preserves leading zeros); eg "1692". Not unique over time - the same number is reused daily.
 property id.flight_time int; # actual airborne time in minutes (wheels-up to wheels-down); 0-1920, avg ~104
 property id.flight_date date; # scheduled operation date (local date at the origin airport); always populated, including for cancelled flights; used as the storage partition key

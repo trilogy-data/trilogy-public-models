@@ -10,11 +10,11 @@
 """One-shot: rewrite published flights/flights_v2_{year}.parquet files into
 flights/flights_v3_{year}.parquet with the layout refresh_flights.py now
 writes: one row-group per month, rows sorted within the month by SORT_KEYS,
-id2 reassigned in that order, data page v2.
+id2 = yyyymm * 1,000,000 + position in that order, data page v2.
 
-id2 keeps the file's own contiguous range (min..min+rows-1), so yearly files
-stay disjoint and every id2 still names exactly one flight; which flight a
-given id2 names changes. Counts and the aggregates are unaffected.
+Every id2 changes (v2 numbered rows 0..N in arrival order); each still names
+exactly one flight, and the ids match what refresh_flights.py would assign
+the same data. Counts and the aggregates are unaffected.
 
 Lets us republish the optimised set without re-reading the BTS monthly
 zips. After this runs, the v3 files sit alongside the v2 files; publish with
@@ -36,31 +36,31 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from refresh_flights import ROW_GROUP_SIZE, SORT_KEYS, YEAR_FILENAME, make_writer
+from refresh_flights import (
+    ROW_GROUP_SIZE,
+    SORT_KEYS,
+    YEAR_FILENAME,
+    make_writer,
+    month_ids,
+)
 
 DEFAULT_SOURCE = Path(__file__).parent / "flights"
 SOURCE_PATTERN = re.compile(r"^flights_v2_(\d{4})\.parquet$")
 
 
 def relayout(table: pa.Table) -> list[pa.Table]:
-    """Month row-groups in SORT_KEYS order, with id2 renumbered across them."""
-    first_id = pc.min(table["id2"]).as_py()
-    last_id = pc.max(table["id2"]).as_py()
-    if last_id - first_id + 1 != table.num_rows:
-        raise ValueError(
-            f"id2 range {first_id}..{last_id} is not contiguous over {table.num_rows} rows"
-        )
-    months = pc.month(table["flight_date"])
+    """Month row-groups in SORT_KEYS order, with id2 assigned per month."""
+    dates = table["flight_date"]
+    yyyymm = pc.add(pc.multiply(pc.year(dates), 100), pc.month(dates))
     sort_keys = [(k, "ascending") for k in SORT_KEYS]
     groups = []
-    next_id = first_id
-    for month in sorted(pc.unique(months).to_pylist()):
-        chunk = table.filter(pc.equal(months, month))
+    for key in sorted(pc.unique(yyyymm).to_pylist()):
+        year, month = divmod(key, 100)
+        chunk = table.filter(pc.equal(yyyymm, key))
         # nulls sort last by default, matching refresh_flights' polars sort
         chunk = chunk.take(pc.sort_indices(chunk, sort_keys=sort_keys))
-        ids = pa.array(range(next_id, next_id + chunk.num_rows), pa.int64())
+        ids = pa.array(month_ids(year, month, chunk.num_rows), pa.int64())
         chunk = chunk.set_column(chunk.schema.get_field_index("id2"), "id2", ids)
-        next_id += chunk.num_rows
         groups.append(chunk)
     return groups
 

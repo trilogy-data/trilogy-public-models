@@ -21,11 +21,11 @@ override with --start/--end (YYYY-MM). Output is written incrementally one
 month per row-group, one file per year, so the full historical pull does
 not need to fit in memory and consumers can fan out parallel fetches.
 
-id2 is assigned monotonically, month by month (in SORT_KEYS order within a
-month), so each yearly file holds a disjoint contiguous id2 range. A run
-that does not start at the beginning of history continues from the last id2
-of the published year before it, and fails rather than overlap the published
-year after it.
+id2 is yyyymm * 1,000,000 + the row's position within its month under
+SORT_KEYS, a total order (it ends in the natural key). So id2 is a function
+of the month's data alone: any month range can be refreshed without
+colliding with the published years, and the same BTS data always yields the
+same ids.
 
 Output parquet schema (matches faa/flight.preql):
   id2, carrier, origin, destination, flight_num, flight_time, tail_num,
@@ -50,7 +50,6 @@ from pathlib import Path
 import httpx
 import polars as pl
 import pyarrow as pa
-import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 from bts_ondemand import (
     ON_DEMAND_TO_PREZIP,
@@ -72,9 +71,6 @@ INGEST_DIR = Path(__file__).parent
 RAW_DIR = INGEST_DIR / "_raw"
 OUT_DIR = INGEST_DIR / "flights"
 YEAR_FILENAME = "flights_v3_{year}.parquet"
-# Where publish_flights.py puts the yearly files; a partial-range refresh
-# numbers id2 to fit between the published years on either side.
-PUBLISHED_FLIGHTS = "trilogy_public_models/duckdb/faa/flights"
 WATERMARK_PATH = INGEST_DIR / "watermark.parquet"
 
 # Parquet layout tuned for remote reads (DuckDB over HTTP, and DuckDB-WASM).
@@ -87,12 +83,23 @@ WATERMARK_PATH = INGEST_DIR / "watermark.parquet"
 #    tail_num is the join key behind every aircraft question, so it is the
 #    column most queries read. (A sort by origin/destination first measured
 #    bigger: it scatters tail_num again.)
-#  - id2 is assigned after the sort, so it stays monotonic within the file
-#    and DELTA_BINARY_PACKED keeps it near zero bytes.
+#  - id2 is assigned after the sort (see month_ids), so it increases through
+#    the file and DELTA_BINARY_PACKED keeps it near zero bytes.
 #  - Timestamp[s] on dep_time/arr_time: BTS records minute precision.
 #    Dictionary beats DELTA_BINARY_PACKED for them in this order.
 #  - Data page v2 (and the format's 2.6 types), with page indexes.
-SORT_KEYS = ["carrier", "tail_num", "dep_time"]
+# The trailing natural-key columns only break ties, making the order total.
+SORT_KEYS = [
+    "carrier",
+    "tail_num",
+    "dep_time",
+    "flight_date",
+    "flight_num",
+    "origin",
+    "destination",
+]
+# id2 block per month: comfortably above the busiest month (~650k flights).
+MONTH_ID_SPAN = 1_000_000
 DATA_PAGE_VERSION = "2.0"
 ROW_GROUP_SIZE = 2_000_000
 BLOOM_COLUMNS = ("tail_num", "flight_num")
@@ -185,53 +192,21 @@ def last_complete_month(today: date | None = None) -> MonthKey:
     return MonthKey(y, m)
 
 
-def published_id2_bound(year: int, bound: str) -> int | None:
-    """min or max id2 of a published yearly file, from its footer statistics
-    alone (no data pages are read). None when that year is not published."""
-    path = f"{PUBLISHED_FLIGHTS}/{YEAR_FILENAME.format(year=year)}"
-    try:
-        meta = pq.read_metadata(path, filesystem=pafs.GcsFileSystem(anonymous=True))
-    except FileNotFoundError:
-        return None
-    column = meta.schema.names.index("id2")
-    stats = [
-        meta.row_group(i).column(column).statistics
-        for i in range(meta.num_row_groups)
-    ]
-    return min(s.min for s in stats) if bound == "min" else max(s.max for s in stats)
+def month_ids(year: int, month: int, rows: int) -> range:
+    """id2 for a month's rows, in SORT_KEYS order: yyyymm * MONTH_ID_SPAN + position."""
+    if rows >= MONTH_ID_SPAN:
+        raise ValueError(f"{year}-{month:02d} has {rows:,} rows, past its id2 block")
+    base = (year * 100 + month) * MONTH_ID_SPAN
+    return range(base, base + rows)
 
 
-def first_id(start: MonthKey) -> int:
-    """id2 for the first row of a run starting at ``start``.
-
-    A full-history run numbers from 0. Any other run rewrites whole years in
-    the middle of the published set, so it continues from the year before it.
-    """
-    if start == MonthKey(*HISTORY_START):
-        return 0
-    if start.month != 1:
+def check_start(start: MonthKey) -> None:
+    """Each year's file is rewritten whole, so a run starts in January (or at
+    the first month of history)."""
+    if start.month != 1 and start != MonthKey(*HISTORY_START):
         raise SystemExit(
             f"--start {start.year}-{start.month:02d}: each year's file is rewritten "
             "whole, so a refresh starts in January (or use --full-history)"
-        )
-    previous = published_id2_bound(start.year - 1, "max")
-    if previous is None:
-        raise SystemExit(
-            f"no published {YEAR_FILENAME.format(year=start.year - 1)} to continue "
-            "id2 from; start at a published year boundary or use --full-history"
-        )
-    return previous + 1
-
-
-def check_following_year(end: MonthKey, next_id: int) -> None:
-    """Fail when the ids just written run into the published year after them
-    (BTS added rows to a refreshed year), rather than publish duplicate id2s."""
-    following = published_id2_bound(end.year + 1, "min")
-    if following is not None and next_id > following:
-        raise SystemExit(
-            f"id2 now reaches {next_id - 1}, past the start of the published "
-            f"{YEAR_FILENAME.format(year=end.year + 1)} ({following}); extend --end "
-            "through the last published year or use --full-history"
         )
 
 
@@ -464,7 +439,7 @@ def prepare_for_write(frame: pl.DataFrame) -> pa.Table:
 
     BTS records minute precision, so the microseconds we currently store
     are always zero — Timestamp[s] is lossless. The caller sorts by
-    SORT_KEYS before assigning id2, so id2 stays monotonic and
+    SORT_KEYS before assigning id2, so id2 increases through the file and
     DELTA_BINARY_PACKED collapses it to near-zero.
     """
     table = frame.to_arrow()
@@ -540,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
     writer_year: int | None = None
     writer_path: Path | None = None
     writer_rows = 0
-    next_id = first_id(start)
+    check_start(start)
     total_rows = 0
     year_files: list[tuple[int, Path, int]] = []
 
@@ -600,7 +575,9 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 frame = frame.sort(SORT_KEYS, nulls_last=True)
                 ids = pl.Series(
-                    "id2", range(next_id, next_id + frame.height), dtype=pl.Int64
+                    "id2",
+                    month_ids(key.year, key.month, frame.height),
+                    dtype=pl.Int64,
                 )
                 frame = frame.with_columns(ids).select(
                     "id2",
@@ -621,7 +598,6 @@ def main(argv: list[str] | None = None) -> int:
                     "cancelled",
                     "diverted",
                 )
-                next_id += frame.height
                 total_rows += frame.height
 
                 table = prepare_for_write(frame)
@@ -646,7 +622,6 @@ def main(argv: list[str] | None = None) -> int:
     if total_rows == 0:
         print("no data collected, aborting", file=sys.stderr)
         return 1
-    check_following_year(end, next_id)
 
     total_bytes = sum(p.stat().st_size for _, p, _ in year_files)
     print(

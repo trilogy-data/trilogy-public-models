@@ -19,11 +19,8 @@ uv run trilogy_public_models/duckdb/faa/ingest/refresh_flights.py \
     --start 2024-01 --end 2024-12
 ```
 
-A run that does not start at the beginning of history must start in January
-(each year's file is rewritten whole). It continues `id2` from the last id of
-the published year before `--start`, read from that file's footer, and fails
-before publishing if the ids it wrote run into the published year after
-`--end`.
+A run that does not start at the beginning of history must start in January,
+since each year's file is rewritten whole.
 
 Pull the full BTS history (1987-10 through the last complete month) with:
 
@@ -35,9 +32,14 @@ A full pull is ~460 monthly zips (~20 GB of compressed CSV downloads) and
 produces ~40 yearly parquet files totalling ~3 GB (recent years ~94 MB). The
 writer streams one row-group per month into that year's file, so the run
 does not need to hold the whole dataset in memory; monthly zips are cached
-under `_raw/` so re-runs are incremental. `id2` is assigned month by month
-across the whole range, so each yearly file owns a disjoint contiguous
-range.
+under `_raw/` so re-runs are incremental.
+
+`id2` is `yyyymm * 1,000,000 +` the row's position within its month in
+`SORT_KEYS` order, which ends in the natural key (carrier, flight number,
+date, origin, destination) so the order is total. An id depends only on
+its month's data: any range can be refreshed without colliding with the
+published years, and re-running on the same BTS data reproduces the same
+ids. A month's ids change only when BTS revises that month.
 
 ### Layout
 
@@ -46,7 +48,8 @@ touches is bucket egress. Within each month's row-group, rows are sorted by
 carrier, tail number, then departure time (`SORT_KEYS` in
 `refresh_flights.py`), and `id2` is assigned in that order. That turns
 `tail_num` (the aircraft join key) into long dictionary runs, 11.7 MB to
-0.3 MB a year, and leaves `id2` monotonic for delta encoding. Pages are
+0.3 MB a year, and leaves `id2` increasing through the file, so delta
+encoding keeps it near zero bytes. Pages are
 parquet data page v2. Month row-groups let date predicates skip the rest
 of the year.
 
