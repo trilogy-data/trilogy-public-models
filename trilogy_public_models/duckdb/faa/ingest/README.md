@@ -19,6 +19,12 @@ uv run trilogy_public_models/duckdb/faa/ingest/refresh_flights.py \
     --start 2024-01 --end 2024-12
 ```
 
+A run that does not start at the beginning of history must start in January
+(each year's file is rewritten whole). It continues `id2` from the last id of
+the published year before `--start`, read from that file's footer, and fails
+before publishing if the ids it wrote run into the published year after
+`--end`.
+
 Pull the full BTS history (1987-10 through the last complete month) with:
 
 ```

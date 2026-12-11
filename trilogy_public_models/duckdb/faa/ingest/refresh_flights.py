@@ -21,9 +21,11 @@ override with --start/--end (YYYY-MM). Output is written incrementally one
 month per row-group, one file per year, so the full historical pull does
 not need to fit in memory and consumers can fan out parallel fetches.
 
-id2 is assigned monotonically across the whole range, month by month (in
-SORT_KEYS order within a month), so each yearly file holds a disjoint
-contiguous id2 range.
+id2 is assigned monotonically, month by month (in SORT_KEYS order within a
+month), so each yearly file holds a disjoint contiguous id2 range. A run
+that does not start at the beginning of history continues from the last id2
+of the published year before it, and fails rather than overlap the published
+year after it.
 
 Output parquet schema (matches faa/flight.preql):
   id2, carrier, origin, destination, flight_num, flight_time, tail_num,
@@ -48,6 +50,7 @@ from pathlib import Path
 import httpx
 import polars as pl
 import pyarrow as pa
+import pyarrow.fs as pafs
 import pyarrow.parquet as pq
 from bts_ondemand import (
     ON_DEMAND_TO_PREZIP,
@@ -69,6 +72,9 @@ INGEST_DIR = Path(__file__).parent
 RAW_DIR = INGEST_DIR / "_raw"
 OUT_DIR = INGEST_DIR / "flights"
 YEAR_FILENAME = "flights_v3_{year}.parquet"
+# Where publish_flights.py puts the yearly files; a partial-range refresh
+# numbers id2 to fit between the published years on either side.
+PUBLISHED_FLIGHTS = "trilogy_public_models/duckdb/faa/flights"
 WATERMARK_PATH = INGEST_DIR / "watermark.parquet"
 
 # Parquet layout tuned for remote reads (DuckDB over HTTP, and DuckDB-WASM).
@@ -177,6 +183,56 @@ def last_complete_month(today: date | None = None) -> MonthKey:
     if m == 0:
         y, m = y - 1, 12
     return MonthKey(y, m)
+
+
+def published_id2_bound(year: int, bound: str) -> int | None:
+    """min or max id2 of a published yearly file, from its footer statistics
+    alone (no data pages are read). None when that year is not published."""
+    path = f"{PUBLISHED_FLIGHTS}/{YEAR_FILENAME.format(year=year)}"
+    try:
+        meta = pq.read_metadata(path, filesystem=pafs.GcsFileSystem(anonymous=True))
+    except FileNotFoundError:
+        return None
+    column = meta.schema.names.index("id2")
+    stats = [
+        meta.row_group(i).column(column).statistics
+        for i in range(meta.num_row_groups)
+    ]
+    return min(s.min for s in stats) if bound == "min" else max(s.max for s in stats)
+
+
+def first_id(start: MonthKey) -> int:
+    """id2 for the first row of a run starting at ``start``.
+
+    A full-history run numbers from 0. Any other run rewrites whole years in
+    the middle of the published set, so it continues from the year before it.
+    """
+    if start == MonthKey(*HISTORY_START):
+        return 0
+    if start.month != 1:
+        raise SystemExit(
+            f"--start {start.year}-{start.month:02d}: each year's file is rewritten "
+            "whole, so a refresh starts in January (or use --full-history)"
+        )
+    previous = published_id2_bound(start.year - 1, "max")
+    if previous is None:
+        raise SystemExit(
+            f"no published {YEAR_FILENAME.format(year=start.year - 1)} to continue "
+            "id2 from; start at a published year boundary or use --full-history"
+        )
+    return previous + 1
+
+
+def check_following_year(end: MonthKey, next_id: int) -> None:
+    """Fail when the ids just written run into the published year after them
+    (BTS added rows to a refreshed year), rather than publish duplicate id2s."""
+    following = published_id2_bound(end.year + 1, "min")
+    if following is not None and next_id > following:
+        raise SystemExit(
+            f"id2 now reaches {next_id - 1}, past the start of the published "
+            f"{YEAR_FILENAME.format(year=end.year + 1)} ({following}); extend --end "
+            "through the last published year or use --full-history"
+        )
 
 
 def parse_month(text: str) -> MonthKey:
@@ -484,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     writer_year: int | None = None
     writer_path: Path | None = None
     writer_rows = 0
-    next_id = 0
+    next_id = first_id(start)
     total_rows = 0
     year_files: list[tuple[int, Path, int]] = []
 
@@ -590,6 +646,7 @@ def main(argv: list[str] | None = None) -> int:
     if total_rows == 0:
         print("no data collected, aborting", file=sys.stderr)
         return 1
+    check_following_year(end, next_id)
 
     total_bytes = sum(p.stat().st_size for _, p, _ in year_files)
     print(
