@@ -24,9 +24,10 @@ joins.
 |---|---|---|
 | `routes` | route | Line names, colors, direction names/destinations |
 | `stops` | stop | Every stop the fact feeds reference — platforms, parent stations, and diversion/shuttle boarding stops — with parent station denormalized and coordinates |
-| `vehicle_observations` | vehicle | Where every train is right now |
-| `prediction_observations` | predicted stop event | Predicted arrivals/departures with uncertainty |
-| `scheduled_stop_events` | scheduled stop event | The timetable, −1h..+3h around the snapshot |
+| `trips` | trip | Headsign, block and shape for every trip the fact feeds reference, realtime ADDED trips included |
+| `vehicle_observations` | vehicle | Where every train is right now. Its current route, stop, trip and direction are `vehicle_route_id`, `vehicle_stop_id`, `vehicle_trip_id` and `vehicle_direction_id`, not the shared keys |
+| `prediction_observations` | predicted stop event | Predicted arrivals/departures with uncertainty, and the gap to the previous predicted train |
+| `scheduled_stop_events` | scheduled stop event | The timetable, −1h..+3h around the snapshot, with the gap to the previous timetabled train |
 | `active_alerts` | (alert, informed entity) | Active disruptions and what they touch |
 | `route_headways` | route × stop × direction | Predicted vs scheduled headway, `headway_ratio` |
 | `headway_events` | predicted stop event | Each arrival classified bunching / service_gap / normal |
@@ -61,7 +62,7 @@ select stop_name, count(alert_id) as alerts
 order by alerts desc;
 
 # Live vehicle map data
-select vehicle_id, route_id, vehicle_latitude, vehicle_longitude, vehicle_bearing, vehicle_status;
+select vehicle_id, vehicle_route_id, vehicle_latitude, vehicle_longitude, vehicle_bearing, vehicle_status;
 ```
 
 ## License / attribution

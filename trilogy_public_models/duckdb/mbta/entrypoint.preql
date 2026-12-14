@@ -1,5 +1,6 @@
 import routes;
 import stops;
+import trips;
 import vehicles;
 import predictions;
 import schedules;
