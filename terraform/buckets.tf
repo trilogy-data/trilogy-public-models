@@ -48,6 +48,41 @@ resource "google_storage_bucket" "public_models" {
   }
 }
 
+# Files the scheduled jobs read and no web page does. The jobs run in us-east1,
+# and reads from a bucket in the same region carry no transfer charge, where
+# reads from the US multi-region bucket above do. Anything a browser loads
+# stays in the multi-region bucket. Object paths match the ones above, so a
+# file's URL differs only in the bucket name.
+#
+# Public read: the jobs fetch these files by plain HTTPS URL.
+resource "google_storage_bucket" "job_data" {
+  name          = "trilogy_job_data_us_east1"
+  location      = "US-EAST1"
+  storage_class = "STANDARD"
+
+  uniform_bucket_level_access = true
+  public_access_prevention    = "inherited"
+
+  soft_delete_policy {
+    retention_duration_seconds = 604800
+  }
+
+  logging {
+    log_bucket        = google_storage_bucket.public_models_usage_logs.name
+    log_object_prefix = "trilogy_job_data_us_east1"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+resource "google_storage_bucket_iam_member" "job_data_public_read" {
+  bucket = google_storage_bucket.job_data.name
+  role   = "roles/storage.objectViewer"
+  member = "allUsers"
+}
+
 resource "google_storage_bucket" "public_models_usage_logs" {
   name          = "trilogy_public_models_usage_logs"
   location      = "US"
