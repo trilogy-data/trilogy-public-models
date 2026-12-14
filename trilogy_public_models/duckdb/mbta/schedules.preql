@@ -8,6 +8,9 @@ property schedule_id.pickup_type enum<int>[0, 1, 2, 3]?; # GTFS: 0 = regular, 1 
 property schedule_id.drop_off_type enum<int>[0, 1, 2, 3]?; # GTFS: 0 = regular, 1 = none, 2 = phone agency, 3 = coordinate with driver
 property schedule_id.is_timepoint bool?;
 property schedule_id.service_date string['\d{4}-\d{2}-\d{2}']; # GTFS service date the window was fetched for (YYYY-MM-DD)
+property schedule_id.scheduled_event_time datetime?; # arrival when present, else departure
+property schedule_id.scheduled_gap_minutes int[0..]?; # gap to the previous timetabled train at the same platform+direction; null for a stop's first train
+property schedule_id.scheduled_next_hour_gap_minutes int[0..]?; # the same gap, kept only for events in the hour after the snapshot: the headway promised right now
 
 root datasource scheduled_stop_events (
     id: schedule_id,
@@ -22,6 +25,9 @@ root datasource scheduled_stop_events (
     drop_off_type: ?drop_off_type,
     timepoint: ?is_timepoint,
     service_date: service_date,
+    event_time: ?scheduled_event_time,
+    gap_minutes: ?scheduled_gap_minutes,
+    next_hour_gap_minutes: ?scheduled_next_hour_gap_minutes,
     mbta_data_updated_through: mbta_data_updated_through,
 )
 grain (schedule_id)

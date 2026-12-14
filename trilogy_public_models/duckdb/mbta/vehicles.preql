@@ -1,7 +1,11 @@
 import common;
 
+# Where the vehicle is right now: its own properties, not the shared
+# route/stop/trip/direction keys, since one vehicle serves many stops and
+# trips across the predictions (on the Green Line, more than one branch).
+property vehicle_id.vehicle_route_id string?; # route of the vehicle's current trip
 property vehicle_id.vehicle_label string?;
-property vehicle_id.vehicle_stop_id string?; # stop the vehicle is at or heading to now; not the shared stop_id, which predictions and headways pair with its later stops
+property vehicle_id.vehicle_stop_id string?; # stop the vehicle is at or heading to now
 property vehicle_id.vehicle_trip_id string?; # the trip the vehicle is serving now (predictions also cover its next trips)
 property vehicle_id.vehicle_direction_id enum<int>[0, 1]?; # direction of the vehicle's current trip
 property vehicle_id.vehicle_status enum<string>['STOPPED_AT', 'IN_TRANSIT_TO', 'INCOMING_AT']?; # the complete GTFS-realtime VehicleStopStatus domain
@@ -14,11 +18,11 @@ property vehicle_id.vehicle_occupancy string?; # GTFS-rt OccupancyStatus; left o
 property vehicle_id.vehicle_revenue enum<string>['REVENUE', 'NON_REVENUE']?;
 property vehicle_id.vehicle_updated_at datetime; # when the vehicle last reported, from the feed itself
 
-# predictions can name a vehicle the position snapshot taken beside them lacks
+# Covers every vehicle a prediction names.
 root datasource vehicle_observations (
-    id: ~vehicle_id,
+    id: vehicle_id,
     label: ?vehicle_label,
-    route_id: ~?route_id,
+    route_id: ?vehicle_route_id,
     stop_id: ?vehicle_stop_id,
     trip_id: ?vehicle_trip_id,
     direction_id: ?vehicle_direction_id,

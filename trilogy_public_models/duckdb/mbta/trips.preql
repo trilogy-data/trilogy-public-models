@@ -1,0 +1,23 @@
+import common;
+
+property trip_id.trip_headsign string?; # rider-facing destination, e.g. 'Ashmont'
+property trip_id.trip_name string?;
+property trip_id.trip_block_id string?; # the vehicle block this trip runs in
+property trip_id.trip_shape_id string?;
+property trip_id.trip_wheelchair_accessible enum<int>[0, 1, 2]?; # GTFS: 0 = no/unknown info, 1 = accessible, 2 = not accessible
+
+# Every trip the fact feeds name: the service day's subway trips plus realtime
+# ADDED-* trips. A trip the MBTA /trips endpoint does not know has only its id.
+root datasource trips (
+    id: trip_id,
+    route_id: ~?route_id,
+    direction_id: ?direction_id,
+    headsign: ?trip_headsign,
+    name: ?trip_name,
+    block_id: ?trip_block_id,
+    shape_id: ?trip_shape_id,
+    wheelchair_accessible: ?trip_wheelchair_accessible,
+    mbta_data_updated_through: mbta_data_updated_through,
+)
+grain (trip_id)
+file `https://storage.googleapis.com/trilogy_public_models/duckdb/mbta/trips_v1.parquet`;
