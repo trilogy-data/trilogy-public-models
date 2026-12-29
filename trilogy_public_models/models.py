@@ -6,10 +6,10 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
 
-from trilogy.core.models.environment import (
+from trilogy.core.models.environment.environment import (
     Environment,
 )
-from trilogy.core.models.environment import (
+from trilogy.core.models.environment.lazy import (
     LazyEnvironment as BaseLazyEnvironment,
 )
 

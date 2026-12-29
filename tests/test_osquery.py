@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from trilogy import Dialects, Environment
 from trilogy.core.enums import ValidationScope
-from trilogy.core.validation.environment import validate_environment
+from trilogy.execution.validation.environment import validate_environment
 
 ROOT = Path(__file__).parents[1]
 MODEL = ROOT / "trilogy_public_models/duckdb/osquery"
