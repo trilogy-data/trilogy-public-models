@@ -81,8 +81,10 @@ SITE_TYPE_MAP = {
 CYCLE_LINK_RE = re.compile(r"NASR_Subscription/(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
 
 # Sentinel airport row appended to the dim so flight facts can coalesce null
-# origin/destination codes to a real key. NFDC never emits "UNK" so we own it.
-UNKNOWN_AIRPORT_CODE = "UNK"
+# origin/destination codes to a real key. FAA identifiers are 3-4 characters, so
+# this can't be one ("UNK" is: Unalakleet, AK). Keep in step with
+# refresh_flights.py.
+UNKNOWN_AIRPORT_CODE = "UNKNOWN"
 
 # BTS records origin/destination using IATA codes; NFDC publishes by FAA LID.
 # For most US airports the two match, but ~15 commercially-active airports
@@ -105,6 +107,7 @@ IATA_TO_FAA_LID: dict[str, str] = {
     "UST": "SGJ",  # Northeast Florida Rgnl, St Augustine
     "GUF": "JKA",  # Jack Edwards/Gulf Shores Intl, AL
     "UTM": "UTA",  # Tunica Muni, MS
+    "PBI": "DJT",  # West Palm Beach, FL (FAA renamed it; BTS has PBI through 2025)
 }
 
 # Airports BTS still references in historical years but NFDC has dropped from
@@ -304,6 +307,14 @@ def _unknown_airport_row(schema: dict) -> pl.DataFrame:
     )
 
 
+def _check_unique_codes(df: pl.DataFrame) -> None:
+    """Flights join on ``code``, so a code on two rows counts its flights twice.
+    The IATA overlay, stubs and sentinel are all added after the NFDC dedupe."""
+    dupes = df.filter(pl.col("code").is_duplicated()).select("code", "full_name")
+    if dupes.height:
+        raise ValueError(f"airport codes on more than one row: {dupes.rows()}")
+
+
 def build_airports(base: pl.DataFrame) -> pa.Table:
     cols = {c.strip().upper(): c for c in base.columns}
 
@@ -424,6 +435,7 @@ def build_airports(base: pl.DataFrame) -> pa.Table:
     )
     df = _apply_iata_overlay(df)
     df = pl.concat([df, _unknown_airport_row(df.schema)], how="vertical_relaxed")
+    _check_unique_codes(df)
     df = df.sort("code")
     df = df.with_row_index(name="id").with_columns(pl.col("id").cast(pl.Int64))
 

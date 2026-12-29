@@ -4,7 +4,7 @@ from pathlib import Path
 from trilogy import Dialects, Environment
 from trilogy.authoring import SelectStatement
 from trilogy.core.enums import AddressType
-from trilogy.core.models.datasource import Datasource
+from trilogy.core.models.datasource.datasource import Datasource
 from trilogy.core.statements.execute import ProcessedShowStatement
 from trilogy.executor import Executor
 from trilogy.parser import parse_text

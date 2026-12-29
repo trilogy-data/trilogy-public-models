@@ -1,8 +1,8 @@
 from pathlib import Path
 
 from trilogy import Dialects, Environment
-from trilogy.core.validation.environment import validate_environment
-from trilogy.core.validation.fix import validate_and_rewrite
+from trilogy.execution.validation.environment import validate_environment
+from trilogy.execution.validation.fix import validate_and_rewrite
 
 DUCKDB_MODELS_PATH = Path(__file__).parent.parent / "trilogy_public_models" / "duckdb"
 
