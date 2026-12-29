@@ -129,7 +129,7 @@ COLUMN_ENCODING = {"id2": "DELTA_BINARY_PACKED"}
 # silently dropping rows where BTS left the field blank, and lets the
 # datasource declare these columns as non-nullable.
 UNKNOWN_CARRIER_CODE = "ZZ"
-UNKNOWN_AIRPORT_CODE = "UNK"
+UNKNOWN_AIRPORT_CODE = "UNKNOWN"
 UNKNOWN_TAIL_NUM = "UNKNOWN"
 
 # Natural identity of a BTS flight row: one scheduled operation per carrier,
