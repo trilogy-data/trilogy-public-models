@@ -1,7 +1,8 @@
 import std.geography;
 
 key id int; # surrogate integer primary key for the airport / facility record
-property id.code string; # 3-char FAA location identifier (LID); eg "JFK", "ORD", "1Q9"; joins to flight.origin and flight.destination
+property id.code string; # permanent airport code: the first one the airport was published under, kept when it is renamed (Palm Beach is "PBI" in every year); usually the 3-char FAA location identifier (LID); eg "JFK", "ORD", "1Q9"; joins to flight.origin and flight.destination
+property id.current_code string; # code the airport goes by today; differs from code only after a rename (Palm Beach: code "PBI", current_code "DJT"). Use it for display, code for joins and filters
 property id.site_number string; # FAA site number, the authoritative identifier within the FAA Airport Master Record; eg "51518.6*A"
 property id.fac_type enum<string>['AIRPORT', 'HELIPORT', 'SEAPLANE BASE', 'ULTRALIGHT', 'GLIDERPORT', 'BALLOONPORT']; # facility type. Counts (~): AIRPORT 13k, HELIPORT 5.7k, SEAPLANE BASE 560, ULTRALIGHT 110, GLIDERPORT 36, BALLOONPORT 12
 property id.fac_use enum<string>['PU', 'PR']; # facility use: PU=Public-use, PR=Private-use (Private majority ~14k vs Public ~5k)
@@ -26,6 +27,7 @@ property id.c_ldg_rts enum<string>['Y', 'N']; # customs landing rights airport d
 property id.joint_use enum<string>['Y', 'N']; # joint-use civil/military agreement flag; null for most rows
 property id.mil_rts enum<string>['Y', 'N']; # military landing rights flag; null for most rows
 property id.cntl_twr enum<string>['Y', 'N']; # FAA air-traffic control tower on the field (~736 ATCT, rest NON-ATCT)
+auto current_name <- full_name; # official name the airport goes by today, the counterpart of current_code
 auto count <- count(id);
 
 root datasource airport (
@@ -55,6 +57,7 @@ root datasource airport (
     joint_use:?joint_use,
     mil_rts:?mil_rts,
     cntl_twr:cntl_twr,
+    current_code:current_code,
 )
 grain(id)
 file `https://storage.googleapis.com/trilogy_public_models/duckdb/faa/dimensions/airports_v2.parquet`:`gcs://trilogy_public_models/duckdb/faa/dimensions/airports_v2.parquet`

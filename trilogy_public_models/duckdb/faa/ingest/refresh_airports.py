@@ -48,6 +48,11 @@ import httpx
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
+from airport_codes import (
+    UNKNOWN_AIRPORT_CODE,
+    carry_forward,
+    read_published_airports,
+)
 
 INDEX_URL = (
     "https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/"
@@ -80,12 +85,6 @@ SITE_TYPE_MAP = {
 
 CYCLE_LINK_RE = re.compile(r"NASR_Subscription/(\d{4}-\d{2}-\d{2})", re.IGNORECASE)
 
-# Sentinel airport row appended to the dim so flight facts can coalesce null
-# origin/destination codes to a real key. FAA identifiers are 3-4 characters, so
-# this can't be one ("UNK" is: Unalakleet, AK). Keep in step with
-# refresh_flights.py.
-UNKNOWN_AIRPORT_CODE = "UNKNOWN"
-
 # BTS records origin/destination using IATA codes; NFDC publishes by FAA LID.
 # For most US airports the two match, but ~15 commercially-active airports
 # diverge — without this overlay, count_by_origin/by_source_dest_date drop
@@ -107,7 +106,6 @@ IATA_TO_FAA_LID: dict[str, str] = {
     "UST": "SGJ",  # Northeast Florida Rgnl, St Augustine
     "GUF": "JKA",  # Jack Edwards/Gulf Shores Intl, AL
     "UTM": "UTA",  # Tunica Muni, MS
-    "PBI": "DJT",  # West Palm Beach, FL (FAA renamed it; BTS has PBI through 2025)
 }
 
 # Airports BTS still references in historical years but NFDC has dropped from
@@ -259,9 +257,13 @@ def _apply_iata_overlay(df: pl.DataFrame) -> pl.DataFrame:
             f"  warning: {len(missing)} IATA-alias LID(s) not found in NFDC, "
             f"flights to these will still drop: {missing}"
         )
-    df = df.with_columns(pl.col("code").replace(lid_to_iata).alias("code"))
+    df = df.with_columns(pl.col("code").replace(lid_to_iata))
+    df = df.with_columns(current_code="code")
 
-    stubs = pl.DataFrame(HISTORICAL_AIRPORT_STUBS, schema=df.schema)
+    stubs = pl.DataFrame(
+        [{**stub, "current_code": stub["code"]} for stub in HISTORICAL_AIRPORT_STUBS],
+        schema=df.schema,
+    )
     print(
         f"  IATA overlay: {len(aliased)} LID->IATA rewrites, "
         f"{stubs.height} historical stubs"
@@ -277,6 +279,7 @@ def _unknown_airport_row(schema: dict) -> pl.DataFrame:
         [
             {
                 "code": UNKNOWN_AIRPORT_CODE,
+                "current_code": UNKNOWN_AIRPORT_CODE,
                 "site_number": "UNK",
                 "fac_type": "AIRPORT",
                 "fac_use": "PU",
@@ -315,7 +318,7 @@ def _check_unique_codes(df: pl.DataFrame) -> None:
         raise ValueError(f"airport codes on more than one row: {dupes.rows()}")
 
 
-def build_airports(base: pl.DataFrame) -> pa.Table:
+def build_airports(base: pl.DataFrame, published: pl.DataFrame) -> pa.Table:
     cols = {c.strip().upper(): c for c in base.columns}
 
     def need(name: str) -> str:
@@ -433,7 +436,7 @@ def build_airports(base: pl.DataFrame) -> pa.Table:
         "mil_rts",
         "cntl_twr",
     )
-    df = _apply_iata_overlay(df)
+    df = carry_forward(_apply_iata_overlay(df), published)
     df = pl.concat([df, _unknown_airport_row(df.schema)], how="vertical_relaxed")
     _check_unique_codes(df)
     df = df.sort("code")
@@ -466,6 +469,7 @@ def build_airports(base: pl.DataFrame) -> pa.Table:
         "joint_use",
         "mil_rts",
         "cntl_twr",
+        "current_code",
     ).to_arrow()
 
 
@@ -497,6 +501,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="re-download the NFDC zip even if already cached",
     )
+    parser.add_argument(
+        "--published",
+        type=Path,
+        default=None,
+        help="airports parquet to carry codes forward from; default = the live one",
+    )
     args = parser.parse_args(argv)
 
     RAW_DIR.mkdir(parents=True, exist_ok=True)
@@ -514,7 +524,12 @@ def main(argv: list[str] | None = None) -> int:
         base = _read_member(zf, "APT_BASE.csv")
     print(f"APT_BASE.csv: {base.height:,} rows, {len(base.columns)} cols")
 
-    table = build_airports(base)
+    published = (
+        pl.read_parquet(args.published)
+        if args.published
+        else read_published_airports()
+    )
+    table = build_airports(base, published)
     write_parquet(table, AIRPORTS_PARQUET)
 
     print(

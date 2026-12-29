@@ -6,8 +6,8 @@ the GCS watermark.parquet was uploaded. Uses the published GCS object's
 Last-Modified header as the "as-of" timestamp for the latest publish, and
 checks the BTS upstream URL for the most recent expected month.
 
-BTS publishes ~2-3 months in arrears, so we test the URL for the month
-ending ~75 days ago and walk back if not yet posted.
+BTS publishes about six weeks in arrears, so we start at the last complete
+month and walk back to the newest one posted.
 """
 import sys
 import urllib.request
@@ -47,11 +47,11 @@ def _last_modified(headers: dict[str, str]) -> datetime | None:
 
 
 def _latest_bts_month_available() -> datetime | None:
-    """Walk backward from ~75 days ago to find the most recent month BTS has
+    """Walk backward from last month to find the most recent month BTS has
     posted. Returns the Last-Modified of that zip, or None if nothing in the
     last ~6 months is reachable."""
     today = datetime.now(UTC)
-    candidate = (today - timedelta(days=75)).replace(day=1)
+    candidate = (today.replace(day=1) - timedelta(days=1)).replace(day=1)
     for _ in range(6):
         url = BTS_URL.format(year=candidate.year, month=candidate.month)
         status, headers = _head(url)

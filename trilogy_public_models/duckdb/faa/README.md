@@ -18,7 +18,7 @@ dimensions:
 | `aircraft`       | FAA registration record (`id`)        | FAA Releasable Aircraft Database — MASTER + DEREG            |
 | `aircraft_tail_num` | tail number (`tail_num`)           | same as `aircraft`, exposed at the join key                  |
 | `aircraft_model` | FAA make/model code                   | FAA Releasable Aircraft Database — ACFTREF                   |
-| `airport`        | 3-char FAA location identifier (LID)  | FAA NFDC NASR 28-day airport subscription                    |
+| `airport`        | permanent airport code (`code`)       | FAA NFDC NASR 28-day airport subscription                    |
 
 ### Joins
 
@@ -33,6 +33,15 @@ aircraft.aircraft_model_code → aircraft_model.code
 `aircraft` includes the FAA DEREG (deregistration) history back to ~1945,
 which is what makes the tail-number join useful against historical flight
 years — without it, retired N-numbers wouldn't match.
+
+### Airport codes
+
+`airport.code` never changes: it is the first code an airport was published
+under, in the flights of every year. When an airport is renamed, `current_code`
+and `current_name` say what it goes by today. West Palm Beach is `code` `PBI`
+throughout, with `current_code` `DJT`. Join and filter on `code`; display
+`current_code` or `current_name`. Airports the FAA stops listing keep their row,
+so `airport.count` includes some that have closed.
 
 ### Notable measures and properties
 
@@ -55,6 +64,11 @@ a `refresh` script (under `ingest/`). The flight model also publishes a
 single-row `flight_watermark` parquet recording `data_through` — the last
 month included in the build — which the pre-aggregated datasources use as
 their freshness root.
+
+The model is refreshed monthly by a trilogy-cloud job, declared by the
+`[cloud]` block in `trilogy.toml` and deployed by `trilogy cloud sync`
+(`.github/workflows/cloud-sync.yml`). Whatever its probe calls current is left
+alone.
 
 ## Architecture
 

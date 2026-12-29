@@ -14,3 +14,4 @@ snowflake-sqlalchemy<1.9.0
 sqlalchemy<2.1
 pyarrow>=17
 boto3>=1.36
+polars>=1.0

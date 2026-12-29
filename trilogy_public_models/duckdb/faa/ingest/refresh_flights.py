@@ -15,9 +15,11 @@ Source: https://transtats.bts.gov/DatabaseInfo.asp?QO_VQ=EFD
 Zip layout:
   https://transtats.bts.gov/PREZIP/On_Time_Reporting_Carrier_On_Time_Performance_1987_present_{YEAR}_{MONTH}.zip
 
-Default range is the two most recent complete calendar years. Pass
-``--full-history`` to pull 1987-10 through the last complete month, or
-override with --start/--end (YYYY-MM). Output is written incrementally one
+Default range is the calendar year before the newest month BTS has posted,
+through that month. Pass ``--full-history`` to pull from 1987-10 instead, or
+override with --start/--end (YYYY-MM). A month that can't be fetched or read
+stops the run: each year's file is replaced whole, so going on without it would
+publish a year with a hole in it. Output is written incrementally one
 month per row-group, one file per year, so the full historical pull does
 not need to fit in memory and consumers can fan out parallel fetches.
 
@@ -42,6 +44,7 @@ import argparse
 import io
 import os
 import sys
+import time
 import zipfile
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -51,6 +54,12 @@ import httpx
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
+from airport_codes import (
+    UNKNOWN_AIRPORT_CODE,
+    first_codes,
+    read_published_airports,
+    to_first_code,
+)
 from bts_ondemand import (
     ON_DEMAND_TO_PREZIP,
     BTSOnDemandError,
@@ -61,6 +70,8 @@ from bts_ondemand import (
 
 # BTS on-time data begins in October 1987.
 HISTORY_START = (1987, 10)
+
+DOWNLOAD_ATTEMPTS = 3
 
 BASE_URL = "https://transtats.bts.gov/PREZIP"
 FILENAME = (
@@ -129,7 +140,6 @@ COLUMN_ENCODING = {"id2": "DELTA_BINARY_PACKED"}
 # silently dropping rows where BTS left the field blank, and lets the
 # datasource declare these columns as non-nullable.
 UNKNOWN_CARRIER_CODE = "ZZ"
-UNKNOWN_AIRPORT_CODE = "UNKNOWN"
 UNKNOWN_TAIL_NUM = "UNKNOWN"
 
 # Natural identity of a BTS flight row: one scheduled operation per carrier,
@@ -176,20 +186,24 @@ class MonthKey:
         return f"{BASE_URL}/{self.filename}"
 
 
-def default_range() -> tuple[MonthKey, MonthKey]:
-    today = datetime.now(UTC).date()
-    # Use the two most recent complete calendar years.
-    end_year = today.year - 1
-    start_year = end_year - 1
-    return MonthKey(start_year, 1), MonthKey(end_year, 12)
-
-
 def last_complete_month(today: date | None = None) -> MonthKey:
     today = today or datetime.now(UTC).date()
     y, m = today.year, today.month - 1
     if m == 0:
         y, m = y - 1, 12
     return MonthKey(y, m)
+
+
+def latest_posted_month(client: httpx.Client) -> MonthKey:
+    """Newest month BTS has a zip for. It posts about six weeks in arrears."""
+    key = last_complete_month()
+    for _ in range(6):
+        resp = client.head(key.url)
+        # BTS can answer 200 with an HTML page for a month it doesn't have.
+        if resp.status_code == 200 and "zip" in resp.headers.get("content-type", ""):
+            return key
+        key = last_complete_month(date(key.year, key.month, 1))
+    raise RuntimeError(f"BTS has no month posted after {key.year}-{key.month:02d}")
 
 
 def month_ids(year: int, month: int, rows: int) -> range:
@@ -468,26 +482,22 @@ def make_writer(path: Path, schema: pa.Schema) -> pq.ParquetWriter:
 
 
 def main(argv: list[str] | None = None) -> int:
-    start_default, end_default = default_range()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--start",
-        default=os.environ.get(
-            "BTS_START", f"{start_default.year}-{start_default.month:02d}"
-        ),
-        help="first month to download, YYYY-MM",
+        default=os.environ.get("BTS_START"),
+        help="first month to download, YYYY-MM (default: January of the year "
+        "before --end)",
     )
     parser.add_argument(
         "--end",
-        default=os.environ.get(
-            "BTS_END", f"{end_default.year}-{end_default.month:02d}"
-        ),
-        help="last month to download, YYYY-MM",
+        default=os.environ.get("BTS_END"),
+        help="last month to download, YYYY-MM (default: the newest BTS has posted)",
     )
     parser.add_argument(
         "--full-history",
         action="store_true",
-        help=f"override --start/--end to pull {HISTORY_START[0]}-{HISTORY_START[1]:02d} through the last complete month",
+        help=f"start at {HISTORY_START[0]}-{HISTORY_START[1]:02d}, whatever --start says",
     )
     parser.add_argument(
         "--output-dir",
@@ -496,17 +506,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.end:
+        end = parse_month(args.end)
+    else:
+        with httpx.Client(follow_redirects=True, timeout=60.0) as client:
+            end = latest_posted_month(client)
     if args.full_history:
         start = MonthKey(*HISTORY_START)
-        end = last_complete_month()
-    else:
+    elif args.start:
         start = parse_month(args.start)
-        end = parse_month(args.end)
+    else:
+        start = MonthKey(end.year - 1, 1)
     months = list(iter_months(start, end))
     print(
         f"processing {len(months)} month(s) from {start.year}-{start.month:02d} to {end.year}-{end.month:02d}"
     )
 
+    codes = first_codes(read_published_airports())
     RAW_DIR.mkdir(parents=True, exist_ok=True)
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -539,28 +555,16 @@ def main(argv: list[str] | None = None) -> int:
         with httpx.Client(follow_redirects=True, http2=False, timeout=60.0) as client:
             for key in months:
                 zip_path = RAW_DIR / key.filename
-                try:
-                    download_zip(client, key, zip_path)
-                except (httpx.HTTPError, BTSOnDemandError) as exc:
-                    # BTSOnDemandError covers the on-demand fallback's
-                    # non-zip path, which BTS hits for months it hasn't
-                    # posted yet (eg. when --full-history walks past the
-                    # latest published cycle).
-                    print(
-                        f"WARNING: failed to download {key.filename}: {exc}",
-                        file=sys.stderr,
-                    )
-                    continue
-                try:
-                    raw = read_month_csv(zip_path)
-                except Exception as exc:  # noqa: BLE001 - one bad month must not abort the whole refresh
-                    print(
-                        f"WARNING: failed to read {zip_path.name}: {exc}",
-                        file=sys.stderr,
-                    )
-                    continue
-
-                frame = transform(raw)
+                for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+                    try:
+                        download_zip(client, key, zip_path)
+                        break
+                    except (httpx.HTTPError, BTSOnDemandError) as exc:
+                        if attempt == DOWNLOAD_ATTEMPTS:
+                            raise
+                        print(f"  attempt {attempt} failed, retrying: {exc}")
+                        time.sleep(10 * attempt)
+                frame = to_first_code(transform(read_month_csv(zip_path)), codes)
                 # BTS has been observed to emit the same flight row twice
                 # within a month (e.g. when a carrier resubmits actuals), which
                 # would assign two distinct id2 values to the same operation

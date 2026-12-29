@@ -12,7 +12,9 @@ Source: <https://transtats.bts.gov/DatabaseInfo.asp?QO_VQ=EFD>
 uv run trilogy_public_models/duckdb/faa/ingest/refresh_flights.py
 ```
 
-Defaults to the two most recent complete calendar years. Override with:
+Defaults to the calendar year before the newest month BTS has posted, through
+that month. A month that cannot be fetched or read stops the run, so a year is
+never published with a hole in it. Override with:
 
 ```
 uv run trilogy_public_models/duckdb/faa/ingest/refresh_flights.py \
@@ -22,7 +24,7 @@ uv run trilogy_public_models/duckdb/faa/ingest/refresh_flights.py \
 A run that does not start at the beginning of history must start in January,
 since each year's file is rewritten whole.
 
-Pull the full BTS history (1987-10 through the last complete month) with:
+Pull the full BTS history (1987-10 through the newest month posted) with:
 
 ```
 uv run trilogy_public_models/duckdb/faa/ingest/refresh_flights.py --full-history
@@ -78,8 +80,9 @@ flight concepts in `faa/flight.preql` before uploading.
 
 ## Publish
 
-Upload the yearly parquet files to the public models bucket. Uses
-Application Default Credentials — run `gcloud auth application-default
+Upload the yearly parquet files to the public models bucket. Signs with
+`GOOGLE_HMAC_KEY` / `GOOGLE_HMAC_SECRET` when set (as in the cloud job), else
+uses Application Default Credentials — run `gcloud auth application-default
 login` once if you haven't:
 
 ```
@@ -87,8 +90,27 @@ uv run trilogy_public_models/duckdb/faa/ingest/publish_flights.py
 ```
 
 Uploads run concurrently (default 4 workers) and skip objects that already
-exist at the same byte size. Pass `--force` to re-upload regardless.
+exist with the same bytes. Pass `--force` to re-upload regardless.
 
 `faa/flight.preql` (the last two years) and `faa/flight_all.preql` (every
-year) list the yearly files explicitly; add a year's URL there when it is
-first published.
+year) list the yearly files explicitly. The first refresh of a new year
+uploads its file and then stops, before marking anything fresh, until its URL
+is added to `flight_all.preql`. Move `flight.preql` forward by hand once a year
+is complete.
+
+## Renamed and closed airports
+
+The published airport dimension is cumulative. The airport refresh reads it
+back and keeps every code in it: an airport the FAA has renamed (same site
+number, new code) stays under its first code with the new one as
+`current_code`, and one the FAA has dropped keeps its last row. The flight
+refresh maps new codes back through the same table, and stops, naming the
+codes, if flights use one with no airport row.
+
+## Monthly job
+
+The first deployment has to come from a login, not CI: a deploy token may not
+set `secret_env`. From a clean checkout of `main`, run `trilogy cloud --org
+trilogy-data sync trilogy_public_models --production`. CI updates it from then
+on. Never sync this model from a branch; the scripts upload to the published
+paths whatever environment they run in.

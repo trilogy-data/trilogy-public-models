@@ -4,6 +4,7 @@ the `carrier` refreshable root.
 
 Runs ingest/refresh_carriers.py then ingest/publish_dimensions.py.
 """
+
 import subprocess
 import sys
 from pathlib import Path
@@ -13,16 +14,18 @@ REFRESH = INGEST_DIR / "refresh_carriers.py"
 PUBLISH = INGEST_DIR / "publish_dimensions.py"
 
 
-def _run(script: Path) -> int:
+def _run(script: Path, *args: str) -> int:
     print(f"--- {script.name} ---", flush=True)
-    return subprocess.run(["uv", "run", str(script)], check=False).returncode
+    return subprocess.run(
+        ["uv", "run", "--no-project", str(script), *args], check=False
+    ).returncode
 
 
 def main() -> int:
     rc = _run(REFRESH)
     if rc != 0:
         return rc
-    return _run(PUBLISH)
+    return _run(PUBLISH, "carriers_v2.parquet")
 
 
 if __name__ == "__main__":

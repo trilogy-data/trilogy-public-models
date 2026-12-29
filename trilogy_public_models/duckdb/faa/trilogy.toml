@@ -1,7 +1,26 @@
 [engine]
 dialect = "duck_db"
+# The refresh scripts share ingest/ as their working directory.
+parallelism = 1
 
 [engine.config]
 enable_gcs = true
 # On disk so assets built by `trilogy refresh` survive to the next command.
 db_location = "faa.duckdb"
+
+# Deployed by `trilogy cloud sync` (see .github/workflows/cloud-sync.yml): each
+# month, rebuild whatever its probe under probes/ calls stale, then the counts.
+# Do not sync this from a branch: the ingest scripts upload to the published
+# paths whatever environment they run in.
+[cloud]
+org = "trilogy-data"
+operation = "refresh"
+# Flights re-pull up to two years of BTS zips, then wait for cached copies of
+# the files they replace to expire: minutes, or an hour each for the flights and
+# the watermark while those still carry the default Cache-Control.
+timeout_seconds = 14400
+# Six-field cron: 06:00 UTC on the 2nd. BTS posts a month about six weeks after
+# it ends, and the FAA's airport cycle is 28 days.
+schedule = "0 0 6 2 * *"
+# The only credentials that can write the bucket; the tenant SA holds no IAM.
+secret_env = ["GOOGLE_HMAC_KEY", "GOOGLE_HMAC_SECRET"]
