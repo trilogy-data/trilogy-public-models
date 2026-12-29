@@ -107,6 +107,7 @@ IATA_TO_FAA_LID: dict[str, str] = {
     "UST": "SGJ",  # Northeast Florida Rgnl, St Augustine
     "GUF": "JKA",  # Jack Edwards/Gulf Shores Intl, AL
     "UTM": "UTA",  # Tunica Muni, MS
+    "PBI": "DJT",  # West Palm Beach, FL (FAA renamed it; BTS has PBI through 2025)
 }
 
 # Airports BTS still references in historical years but NFDC has dropped from
