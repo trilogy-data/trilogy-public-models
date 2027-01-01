@@ -2,6 +2,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
+#   "boto3>=1.36",
 #   "google-cloud-storage>=2.18",
 # ]
 # ///
@@ -9,7 +10,7 @@
 bucket.
 
 Each *.parquet under ``--source`` is uploaded to
-``gs://{bucket}/{prefix}/<name>``; existing objects with identical size are
+``gs://{bucket}/{prefix}/<name>``; existing objects with identical bytes are
 skipped unless ``--force`` is passed.
 
 Auth: uses Application Default Credentials. If you haven't authenticated
@@ -23,6 +24,7 @@ Usage:
       --bucket trilogy_public_models \
       --prefix duckdb/faa/flights
 """
+
 from __future__ import annotations
 
 import argparse
@@ -31,32 +33,44 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from google.cloud import storage
+import gcs
 
 DEFAULT_SOURCE = Path(__file__).parent / "flights"
-DEFAULT_BUCKET = "trilogy_public_models"
+DEFAULT_BUCKET = gcs.BUCKET
 DEFAULT_PREFIX = "duckdb/faa/flights"
+MODEL_DIR = Path(__file__).resolve().parent.parent
 WATERMARK_PATH = Path(__file__).parent / "watermark.parquet"
 WATERMARK_OBJECT = "duckdb/faa/watermark.parquet"
 
 
+def check_models_list(files: list[Path]) -> None:
+    """The models name each year's file, so a new year needs a line in them. Its
+    file is public by the time this runs; add the line and refresh again."""
+    model = (MODEL_DIR / "flight_all.preql").read_text(encoding="utf-8")
+    if unlisted := [f.name for f in files if f"/{f.name}'" not in model]:
+        raise SystemExit(
+            f"published {unlisted}, but flight_all.preql does not list them; add "
+            "their URLs there (and roll flight.preql forward once a year is complete)"
+        )
+
+
 def upload_one(
-    bucket: storage.Bucket,
-    local_path: Path,
-    object_name: str,
-    force: bool,
-) -> tuple[str, float, bool]:
-    """Upload local_path -> bucket/object_name. Returns (object_name, seconds, uploaded)."""
-    blob = bucket.blob(object_name)
-    local_size = local_path.stat().st_size
-    if not force and blob.exists():
-        blob.reload()  # populates .size — only safe after exists()
-        if blob.size == local_size:
-            return (object_name, 0.0, False)
-    blob.chunk_size = 32 * 1024 * 1024
+    local_path: Path, object_name: str, args: argparse.Namespace
+) -> tuple[str, float, bool, float]:
+    """Returns (object_name, seconds, uploaded, when cached old copies are gone)."""
+    if not args.force and gcs.is_published(local_path, object_name, args.bucket):
+        return (object_name, 0.0, False, 0.0)
+    lifetime = gcs.cache_lifetime(object_name, args.bucket)
     t0 = time.monotonic()
-    blob.upload_from_filename(str(local_path), timeout=None)
-    return (object_name, time.monotonic() - t0, True)
+    gcs.upload(local_path, object_name, bucket=args.bucket, project=args.project)
+    done = time.monotonic()
+    return (object_name, done - t0, True, done + lifetime)
+
+
+def wait_for_cache(until: float) -> None:
+    if (seconds := until - time.monotonic()) > 0:
+        print(f"  waiting {seconds:,.0f}s for cached old copies to expire", flush=True)
+        time.sleep(seconds)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,7 +88,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="re-upload even if size matches",
+        help="re-upload even if the published bytes match",
     )
     args = parser.parse_args(argv)
 
@@ -91,9 +105,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: no .parquet files under {args.source}", file=sys.stderr)
         return 1
 
-    client = storage.Client(project=args.project)
-    bucket = client.bucket(args.bucket)
-
     total_bytes = sum(f.stat().st_size for f in files)
     prefix = args.prefix.rstrip("/")
     print(
@@ -104,13 +115,14 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
     uploaded = 0
     skipped = 0
+    cached_until = 0.0
     with ThreadPoolExecutor(max_workers=args.concurrency) as pool:
         futures = {
-            pool.submit(upload_one, bucket, f, f"{prefix}/{f.name}", args.force): f
-            for f in files
+            pool.submit(upload_one, f, f"{prefix}/{f.name}", args): f for f in files
         }
         for fut in as_completed(futures):
-            name, secs, did_upload = fut.result()
+            name, secs, did_upload, old_until = fut.result()
+            cached_until = max(cached_until, old_until)
             src = futures[fut]
             mb = src.stat().st_size / 1e6
             if did_upload:
@@ -121,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 skipped += 1
-                print(f"  skipped {name} (size matches)")
+                print(f"  skipped {name} (already published)")
 
     elapsed = time.monotonic() - t0
     print(
@@ -129,20 +141,22 @@ def main(argv: list[str] | None = None) -> int:
         f"browse: https://storage.googleapis.com/{args.bucket}/{prefix}/"
     )
 
-    # When publishing the main flights set (default prefix), also push the
-    # watermark file so every refresh of the yearly parquets bumps the freshness
-    # signal that the aggregate datasources check. Always force the watermark:
-    # the parquet is ~543 bytes and the same byte-size routinely round-trips
-    # for different data_through timestamps, so the size-equality skip would
-    # silently leave the GCS watermark stale.
-    if prefix == DEFAULT_PREFIX.rstrip("/") and WATERMARK_PATH.exists():
-        wm_name, wm_secs, _ = upload_one(
-            bucket, WATERMARK_PATH, WATERMARK_OBJECT, force=True
+    # The watermark is what marks the flights fresh and the aggregates stale, so
+    # it goes last, and only with the main flights set. The aggregates are then
+    # rebuilt from the plain public URLs, which must not serve an old copy.
+    if prefix == DEFAULT_PREFIX and WATERMARK_PATH.exists():
+        check_models_list(files)
+        wait_for_cache(cached_until)
+        lifetime = gcs.cache_lifetime(WATERMARK_OBJECT, args.bucket)
+        gcs.upload(
+            WATERMARK_PATH,
+            WATERMARK_OBJECT,
+            bucket=args.bucket,
+            cache_control="no-cache",
+            project=args.project,
         )
-        print(
-            f"  uploaded {wm_name} ({WATERMARK_PATH.stat().st_size / 1e3:,.1f} KB "
-            f"in {wm_secs:,.1f}s)"
-        )
+        print(f"  uploaded {WATERMARK_OBJECT}")
+        wait_for_cache(time.monotonic() + lifetime)
     return 0
 
 

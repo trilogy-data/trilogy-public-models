@@ -1,29 +1,32 @@
 #!/usr/bin/env python
 """Refresh + publish flights end-to-end. Used as the `refresh` script for
-the `flight` and `flight_watermark` refreshable roots in flight.preql.
+the `flight` and `flight_watermark` refreshable roots.
 
-Runs ingest/refresh_flights.py then ingest/publish_flights.py. Exit 0 only
-if both succeed.
+Runs ingest/refresh_flights.py, uploads with ingest/publish_flights.py, then
+rebuilds carriers, which come from the flights. Exit 0 only if every step succeeds.
 """
+
 import subprocess
 import sys
 from pathlib import Path
 
 INGEST_DIR = Path(__file__).resolve().parent
-REFRESH = INGEST_DIR / "refresh_flights.py"
-PUBLISH = INGEST_DIR / "publish_flights.py"
-
-
-def _run(script: Path) -> int:
-    print(f"--- {script.name} ---", flush=True)
-    return subprocess.run(["uv", "run", str(script)], check=False).returncode
+STEPS = (
+    "refresh_flights.py",
+    "publish_flights.py",
+    "refresh_and_publish_carriers.py",
+)
 
 
 def main() -> int:
-    rc = _run(REFRESH)
-    if rc != 0:
-        return rc
-    return _run(PUBLISH)
+    for step in STEPS:
+        print(f"--- {step} ---", flush=True)
+        rc = subprocess.run(
+            ["uv", "run", "--no-project", str(INGEST_DIR / step)], check=False
+        ).returncode
+        if rc != 0:
+            return rc
+    return 0
 
 
 if __name__ == "__main__":

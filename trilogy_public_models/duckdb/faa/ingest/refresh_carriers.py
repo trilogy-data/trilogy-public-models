@@ -15,7 +15,9 @@ is rendered client-side. Since the dataset is tiny (a few dozen unique
 codes across the entire 1987-present BTS history), we instead:
 
   1. Read every distinct ``carrier`` code from
-     ``ingest/flights/flights_v3_*.parquet``.
+     ``ingest/flights/flights_v3_*.parquet``, plus the codes already in the
+     published dimension: a refresh only has recent years on disk, and the
+     carriers that stopped flying before then still need their rows.
   2. Resolve names from the in-script ``CARRIER_NAMES`` map.
   3. Fall back to a code-only row (name=code, nickname=code) and warn
      so unknown codes show up in the output rather than disappearing.
@@ -29,18 +31,22 @@ Update ``CARRIER_NAMES`` in this file when BTS introduces a new code
 from __future__ import annotations
 
 import argparse
+import io
 import sys
+import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
+from gcs import fresh_url
 
 INGEST_DIR = Path(__file__).parent
 OUT_DIR = INGEST_DIR / "dimensions"
 FLIGHTS_GLOB = INGEST_DIR / "flights" / "flights_v3_*.parquet"
 CARRIERS_PARQUET = OUT_DIR / "carriers_v2.parquet"
+PUBLISHED_OBJECT = "duckdb/faa/dimensions/carriers_v2.parquet"
 
 # Sentinel carrier row appended to the dim so flight facts can coalesce null
 # carrier codes to a real key. ZZ is unassigned in IATA and never appears in
@@ -100,13 +106,17 @@ CARRIER_NAMES: dict[str, tuple[str, str]] = {
 }
 
 
+def published_carriers() -> list[str]:
+    with urllib.request.urlopen(fresh_url(PUBLISHED_OBJECT), timeout=60) as resp:
+        return pl.read_parquet(io.BytesIO(resp.read()))["code"].to_list()
+
+
 def carriers_from_flights(flights_glob: Path) -> list[str]:
     pattern = str(flights_glob)
     matches = list(flights_glob.parent.glob(flights_glob.name))
     if not matches:
-        raise FileNotFoundError(
-            f"no flight parquets matched {pattern}; refresh_flights.py first"
-        )
+        print(f"no flight parquets matched {pattern}; using the published codes")
+        return []
     df = pl.scan_parquet(pattern).select(pl.col("carrier").unique()).collect()
     codes = sorted({c for c in df["carrier"].to_list() if c})
     return codes
@@ -195,8 +205,10 @@ def main(argv: list[str] | None = None) -> int:
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    codes = carriers_from_flights(args.flights_glob)
-    print(f"found {len(codes)} distinct carrier code(s) in flights")
+    flown = carriers_from_flights(args.flights_glob)
+    # build_carriers adds the unknown row itself, with its name.
+    codes = sorted({*flown, *published_carriers()} - {UNKNOWN_CARRIER_CODE})
+    print(f"{len(codes)} carrier code(s), {len(flown)} of them in local flights")
 
     overrides: dict[str, tuple[str, str]] = {}
     if args.manual:
