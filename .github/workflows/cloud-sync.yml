@@ -14,11 +14,12 @@
 # trilogy_public_models` from the branch checkout with a user login — that
 # targets the branch's own environment and namespaces the tiles it builds.
 #
-# TRILOGY_CLOUD_TOKEN is a source-pinned deploy token, minted from a checkout
-# with `trilogy cloud --org trilogy-data bootstrap trilogy_public_models
-# --prune` (the mint alone is `tokens create-deploy NAME --source --prune`).
-# It carries jobs:read/write/delete and schedules:read/write for this
-# repository's subtree and nothing else in the org.
+# No Trilogy token is stored in GitHub. The org trusts this repository's
+# workflows when they run in the `refresh` environment on main, so the CLI
+# trades the identity GitHub signs for the run for a deploy token that lasts an
+# hour and reaches only this repository's subtree. `trilogy cloud --org
+# trilogy-data github list` shows the trust; `github trust trilogy_public_models
+# --environment refresh --prune` recreates it.
 
 name: Cloud Sync
 
@@ -37,6 +38,8 @@ on:
 
 permissions:
   contents: read
+  # Lets the CLI ask GitHub for the identity token it deploys with.
+  id-token: write
 
 # One sync at a time. Two pushes in quick succession would otherwise race on
 # the same jobs, and the loser's content would win.
@@ -49,17 +52,14 @@ env:
   # Passed explicitly as `--org`. The CLI only reads `[cloud].org` from a
   # trilogy.toml at or above the *working directory*, and the repo root has
   # none — so the org named in each project's `[cloud]` block is never consulted
-  # here, and a token with more than one membership fails with "Multiple orgs".
+  # here, and the token exchange needs the org named.
   # TRILOGY_CLOUD_API defaults to production.
   TRILOGY_CLOUD_ORG: trilogy-data
-  # Lives in the refresh environment (see the job's `environment:` binding),
-  # not in repo secrets.
-  TRILOGY_CLOUD_TOKEN: ${{ secrets.TRILOGY_CLOUD_TOKEN }}
-  # First release carrying `trilogy cloud sync`. Pinned to a floor rather than
+  # First release that deploys with the workflow's GitHub identity. Pinned to a floor rather than
   # an exact version so a CLI fix does not need a commit here, and never to a
   # git ref — CI installing from a branch means the deployment depends on
   # whatever that branch happens to say today.
-  TRILOGY_CLI: 'pytrilogy>=0.3.317'
+  TRILOGY_CLI: 'pytrilogy>=0.3.612'
   # Every real platform wheel pytrilogy publishes is cp311-cp313 (macos,
   # manylinux, win_amd64). There IS a cp314 wheel, but it is
   # `pyemscripten_..._wasm32` — no use to a runner — so a runner that has
@@ -74,9 +74,8 @@ jobs:
   sync:
     name: Sync models
     runs-on: ubuntu-latest
-    # The refresh environment's deployment branch policy allows only main, so a
-    # workflow_dispatch from any other branch cannot reach
-    # TRILOGY_CLOUD_TOKEN (the run fails at job start).
+    # What the org's trust names, and its deployment branch policy allows only
+    # main: a workflow_dispatch from any other branch fails at job start.
     environment: refresh
     steps:
       - name: Checkout
