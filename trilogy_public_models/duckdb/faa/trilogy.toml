@@ -19,6 +19,10 @@ operation = "refresh"
 # the files they replace to expire: minutes, or an hour each for the flights and
 # the watermark while those still carry the default Cache-Control.
 timeout_seconds = 14400
+# The default 1 GB is too small: building a year of flights peaks at 2.6 GB, and
+# the daily route counts group all 237M flights. Largest size that fits an 8 GB VM.
+memory_mb = 7168
+cpus = 2
 # Six-field cron: 06:00 UTC on the 2nd. BTS posts a month about six weeks after
 # it ends, and the FAA's airport cycle is 28 days.
 schedule = "0 0 6 2 * *"
